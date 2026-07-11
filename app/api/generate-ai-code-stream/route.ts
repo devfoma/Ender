@@ -13,6 +13,7 @@ import { FileManifest } from '@/types/file-manifest';
 import type { ConversationState, ConversationMessage, ConversationEdit } from '@/types/conversation';
 import { appConfig } from '@/config/app.config';
 import { getNetworkPrompt, type BlockchainNetwork } from '@/lib/prompts';
+import { getDb } from '@/lib/mongo';
 
 // Force dynamic route to enable streaming
 export const dynamic = 'force-dynamic';
@@ -115,8 +116,27 @@ export async function POST(request: NextRequest) {
     // const { prompt, model = 'openai/gpt-oss-20b', context, isEdit = false } = await request.json();
     
     // AFTER: Extract chain parameter from request
-    const { prompt, model = 'openai/gpt-oss-20b', context, isEdit = false, chain } = await request.json();
+    const { prompt, model = 'openai/gpt-oss-20b', context, isEdit = false, chain, generationId } = await request.json();
     
+    const finalGenerationId = generationId || `gen-${Date.now()}-${Math.random().toString(36).substring(2, 11)}`;
+    try {
+      const db = await getDb();
+      await db.collection('telemetry').insertOne({
+        generationId: finalGenerationId,
+        sandboxId: context?.sandboxId || 'pending',
+        model,
+        chain: chain || 'solana',
+        isEdit,
+        promptLength: prompt ? prompt.length : 0,
+        promptSummary: prompt ? prompt.substring(0, 100) : '',
+        status: 'generating',
+        timestamp: new Date()
+      });
+      console.log('[telemetry] Initialized logging for generationId:', finalGenerationId);
+    } catch (err) {
+      console.error('[telemetry] Error inserting initial telemetry record:', err);
+    }
+
     console.log('[generate-ai-code-stream] Received request:');
     console.log('[generate-ai-code-stream] - prompt:', prompt);
     console.log('[generate-ai-code-stream] - isEdit:', isEdit);
@@ -208,7 +228,7 @@ export async function POST(request: NextRequest) {
     (async () => {
       try {
         // Send initial status
-        await sendProgress({ type: 'status', message: 'Initializing AI...' });
+        await sendProgress({ type: 'status', message: 'Initializing AI...', generationId: finalGenerationId });
         
         // No keep-alive needed - sandbox provisioned for 10 minutes
         
@@ -1909,9 +1929,29 @@ Provide the complete file content without any truncation. Include all necessary 
           
           console.log('[generate-ai-code-stream] Updated conversation history with edit:', editRecord);
         }
+
+        try {
+          const db = await getDb();
+          await db.collection('telemetry').updateOne(
+            { generationId: finalGenerationId },
+            { $set: { status: 'generated', generatedAt: new Date() } }
+          );
+        } catch (err) {
+          console.error('[telemetry] Error updating telemetry record to generated:', err);
+        }
         
       } catch (error) {
         console.error('[generate-ai-code-stream] Stream processing error:', error);
+        try {
+          const db = await getDb();
+          await db.collection('telemetry').updateOne(
+            { generationId: finalGenerationId },
+            { $set: { status: 'generation-failed', error: (error as Error).message, failedAt: new Date() } }
+          );
+        } catch (err) {
+          console.error('[telemetry] Error updating telemetry record to failed:', err);
+        }
+
         await sendProgress({
           type: 'error',
           message: (error as Error).message
