@@ -29,7 +29,8 @@ export async function getDb(): Promise<Db> {
       db.collection('users').createIndex({ email: 1 }, { unique: true }),
       db.collection('sessions').createIndex({ id: 1 }, { unique: true }),
       db.collection('sessions').createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
-      db.collection('projects').createIndex({ userId: 1, sandboxId: 1 }, { unique: true })
+      db.collection('projects').createIndex({ userId: 1, sandboxId: 1 }, { unique: true }),
+      db.collection('telemetry').createIndex({ generationId: 1 }, { unique: true })
     ])
     global._mongoIndexesCreated = true
   }

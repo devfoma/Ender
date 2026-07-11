@@ -99,6 +99,10 @@ function AISandboxPage() {
   const [hasInitialSubmission, setHasInitialSubmission] = useState<boolean>(false);
   const [fileStructure, setFileStructure] = useState<string>('');
 
+  const [currentGenerationId, setCurrentGenerationId] = useState<string | null>(null);
+  const telemetryReportedRef = useRef<Record<string, boolean>>({});
+  const telemetrySuccessTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+
   const [conversationContext, setConversationContext] = useState<{
     scrapedWebsites: Array<{ url: string; content: any; timestamp: Date }>;
     generatedComponents: Array<{ name: string; path: string; content: string }>;
@@ -1255,6 +1259,22 @@ Tip: I automatically detect and install npm packages from your code imports (lik
         ...prev,
         isEdit: false
       }));
+
+      // Schedule telemetry success check in 10 seconds
+      if (currentGenerationId) {
+        if (telemetrySuccessTimeoutRef.current) {
+          clearTimeout(telemetrySuccessTimeoutRef.current);
+        }
+        telemetrySuccessTimeoutRef.current = setTimeout(() => {
+          if (currentGenerationId && !telemetryReportedRef.current[currentGenerationId]) {
+            const hasErrors = buildErrors && buildErrors.length > 0;
+            if (!hasErrors) {
+              reportTelemetry('success');
+              telemetryReportedRef.current[currentGenerationId] = true;
+            }
+          }
+        }, 10000);
+      }
     }
   };
 
@@ -1351,6 +1371,44 @@ Tip: I automatically detect and install npm packages from your code imports (lik
     const isEdit = conversationContext.appliedCode.length > 0;
     await applyGeneratedCode(code, isEdit);
   };
+
+  const reportTelemetry = async (status: 'success' | 'compile-error', errors?: any[]) => {
+    const genId = currentGenerationId;
+    if (!genId) {
+      console.log('[telemetry] No current generation ID to report telemetry for.');
+      return;
+    }
+    try {
+      await fetch('/api/telemetry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          generationId: genId,
+          sandboxId: sandboxData?.sandboxId,
+          status,
+          errors
+        })
+      });
+      console.log(`[telemetry] Reported status '${status}' for generation ${genId}`);
+    } catch (err) {
+      console.error('[telemetry] Error reporting telemetry:', err);
+    }
+  };
+
+  useEffect(() => {
+    if (currentGenerationId && buildErrors.length > 0 && !telemetryReportedRef.current[currentGenerationId]) {
+      const isSandboxError = buildErrors.some(e =>
+        e.type === 'http-error' && (e.message.includes('500') || e.message.includes('502') || e.message.includes('503'))
+      );
+      if (!isSandboxError) {
+        reportTelemetry('compile-error', buildErrors);
+        telemetryReportedRef.current[currentGenerationId] = true;
+        if (telemetrySuccessTimeoutRef.current) {
+          clearTimeout(telemetrySuccessTimeoutRef.current);
+        }
+      }
+    }
+  }, [buildErrors, currentGenerationId]);
 
   const handleBuildError = (errors: Array<{ type: string; message: string; package?: string }>) => {
     // Check if this is a sandbox connection error
@@ -2185,6 +2243,13 @@ Tip: I automatically detect and install npm packages from your code imports (lik
 
                 if (data.type === 'status') {
                   setGenerationProgress(prev => ({ ...prev, status: data.message }));
+                  if (data.generationId) {
+                    setCurrentGenerationId(data.generationId);
+                    telemetryReportedRef.current[data.generationId] = false;
+                    if (telemetrySuccessTimeoutRef.current) {
+                      clearTimeout(telemetrySuccessTimeoutRef.current);
+                    }
+                  }
                 } else if (data.type === 'thinking') {
                   setGenerationProgress(prev => ({
                     ...prev,
@@ -3050,6 +3115,13 @@ Tip: I automatically detect and install npm packages from your code imports (lik
 
           if (data.type === 'status') {
             setGenerationProgress(prev => ({ ...prev, status: data.message }));
+            if (data.generationId) {
+              setCurrentGenerationId(data.generationId);
+              telemetryReportedRef.current[data.generationId] = false;
+              if (telemetrySuccessTimeoutRef.current) {
+                clearTimeout(telemetrySuccessTimeoutRef.current);
+              }
+            }
           } else if (data.type === 'thinking') {
             setGenerationProgress(prev => ({
               ...prev,
