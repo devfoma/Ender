@@ -10,6 +10,10 @@ import HeaderBrandKit from '@/components/shared/header/BrandKit/BrandKit';
 import { HeaderProvider } from '@/components/shared/header/HeaderContext';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { vscDarkPlus } from 'react-syntax-highlighter/dist/esm/styles/prism';
+import dynamic from 'next/dynamic';
+
+const ReactDiffViewer = dynamic(() => import('@alexbruf/react-diff-viewer'), { ssr: false });
+
 // Import icons from centralized module to avoid Turbopack chunk issues
 import {
   FiFile,
@@ -70,6 +74,7 @@ function AISandboxPage() {
   const [showHomeScreen, setShowHomeScreen] = useState(true);
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set(['app', 'src', 'src/components']));
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'code' | 'diff'>('code');
   const [homeScreenFading, setHomeScreenFading] = useState(false);
   const [homeUrlInput, setHomeUrlInput] = useState('');
   const [homeContextInput, setHomeContextInput] = useState('');
@@ -93,6 +98,10 @@ function AISandboxPage() {
   const [sandboxFiles, setSandboxFiles] = useState<Record<string, string>>({});
   const [hasInitialSubmission, setHasInitialSubmission] = useState<boolean>(false);
   const [fileStructure, setFileStructure] = useState<string>('');
+
+  const [currentGenerationId, setCurrentGenerationId] = useState<string | null>(null);
+  const telemetryReportedRef = useRef<Record<string, boolean>>({});
+  const telemetrySuccessTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
   const [conversationContext, setConversationContext] = useState<{
     scrapedWebsites: Array<{ url: string; content: any; timestamp: Date }>;
@@ -1250,6 +1259,22 @@ Tip: I automatically detect and install npm packages from your code imports (lik
         ...prev,
         isEdit: false
       }));
+
+      // Schedule telemetry success check in 10 seconds
+      if (currentGenerationId) {
+        if (telemetrySuccessTimeoutRef.current) {
+          clearTimeout(telemetrySuccessTimeoutRef.current);
+        }
+        telemetrySuccessTimeoutRef.current = setTimeout(() => {
+          if (currentGenerationId && !telemetryReportedRef.current[currentGenerationId]) {
+            const hasErrors = buildErrors && buildErrors.length > 0;
+            if (!hasErrors) {
+              reportTelemetry('success');
+              telemetryReportedRef.current[currentGenerationId] = true;
+            }
+          }
+        }, 10000);
+      }
     }
   };
 
@@ -1346,6 +1371,44 @@ Tip: I automatically detect and install npm packages from your code imports (lik
     const isEdit = conversationContext.appliedCode.length > 0;
     await applyGeneratedCode(code, isEdit);
   };
+
+  const reportTelemetry = async (status: 'success' | 'compile-error', errors?: any[]) => {
+    const genId = currentGenerationId;
+    if (!genId) {
+      console.log('[telemetry] No current generation ID to report telemetry for.');
+      return;
+    }
+    try {
+      await fetch('/api/telemetry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          generationId: genId,
+          sandboxId: sandboxData?.sandboxId,
+          status,
+          errors
+        })
+      });
+      console.log(`[telemetry] Reported status '${status}' for generation ${genId}`);
+    } catch (err) {
+      console.error('[telemetry] Error reporting telemetry:', err);
+    }
+  };
+
+  useEffect(() => {
+    if (currentGenerationId && buildErrors.length > 0 && !telemetryReportedRef.current[currentGenerationId]) {
+      const isSandboxError = buildErrors.some(e =>
+        e.type === 'http-error' && (e.message.includes('500') || e.message.includes('502') || e.message.includes('503'))
+      );
+      if (!isSandboxError) {
+        reportTelemetry('compile-error', buildErrors);
+        telemetryReportedRef.current[currentGenerationId] = true;
+        if (telemetrySuccessTimeoutRef.current) {
+          clearTimeout(telemetrySuccessTimeoutRef.current);
+        }
+      }
+    }
+  }, [buildErrors, currentGenerationId]);
 
   const handleBuildError = (errors: Array<{ type: string; message: string; package?: string }>) => {
     // Check if this is a sandbox connection error
@@ -1567,30 +1630,81 @@ Tip: I automatically detect and install npm packages from your code imports (lik
                           </svg>
                         </button>
                       </div>
-                      <div className="bg-gray-900 border border-gray-700 rounded">
-                        <SyntaxHighlighter
-                          language={(() => {
-                            const ext = selectedFile.split('.').pop()?.toLowerCase();
-                            if (ext === 'css') return 'css';
-                            if (ext === 'json') return 'json';
-                            if (ext === 'html') return 'html';
-                            return 'jsx';
-                          })()}
-                          style={vscDarkPlus}
-                          customStyle={{
-                            margin: 0,
-                            padding: '1rem',
-                            fontSize: '0.875rem',
-                            background: 'transparent',
-                          }}
-                          showLineNumbers={true}
-                        >
-                          {(() => {
-                            // Find the file content from generated files
-                            const file = generationProgress.files.find(f => f.path === selectedFile);
-                            return file?.content || '// File content will appear here';
-                          })()}
-                        </SyntaxHighlighter>
+                      {sandboxFiles[selectedFile] && (
+                        <div className="flex bg-[#2d2825] px-4 py-1.5 border-b border-gray-700 gap-2">
+                          <button
+                            onClick={() => setViewMode('diff')}
+                            className={`px-3 py-1 rounded text-xs font-medium transition-all ${
+                              viewMode === 'diff'
+                                ? 'bg-orange-500 text-white'
+                                : 'text-gray-300 hover:bg-white/10'
+                            }`}
+                          >
+                            Diff View
+                          </button>
+                          <button
+                            onClick={() => setViewMode('code')}
+                            className={`px-3 py-1 rounded text-xs font-medium transition-all ${
+                              viewMode === 'code'
+                                ? 'bg-orange-500 text-white'
+                                : 'text-gray-300 hover:bg-white/10'
+                            }`}
+                          >
+                            Source Code
+                          </button>
+                        </div>
+                      )}
+                      <div className="bg-gray-900 border border-gray-700 rounded overflow-hidden">
+                        {viewMode === 'diff' && sandboxFiles[selectedFile] ? (
+                          <div className="overflow-x-auto text-xs max-h-[60vh]">
+                            <ReactDiffViewer
+                              oldValue={sandboxFiles[selectedFile]}
+                              newValue={(() => {
+                                const file = generationProgress.files.find(f => f.path === selectedFile);
+                                return file?.content || '';
+                              })()}
+                              splitView={true}
+                              useDarkTheme={true}
+                              leftTitle="Original"
+                              rightTitle="AI Edits"
+                              styles={{
+                                variables: {
+                                  dark: {
+                                    diffViewerBackground: '#111827',
+                                    gutterBackground: '#1f2937',
+                                    gutterColor: '#9ca3af',
+                                    codeFoldBackground: '#374151',
+                                    emptyLineBackground: '#111827',
+                                  }
+                                }
+                              }}
+                            />
+                          </div>
+                        ) : (
+                          <SyntaxHighlighter
+                            language={(() => {
+                              const ext = selectedFile.split('.').pop()?.toLowerCase();
+                              if (ext === 'css') return 'css';
+                              if (ext === 'json') return 'json';
+                              if (ext === 'html') return 'html';
+                              return 'jsx';
+                            })()}
+                            style={vscDarkPlus}
+                            customStyle={{
+                              margin: 0,
+                              padding: '1rem',
+                              fontSize: '0.875rem',
+                              background: 'transparent',
+                            }}
+                            showLineNumbers={true}
+                          >
+                            {(() => {
+                              // Find the file content from generated files
+                              const file = generationProgress.files.find(f => f.path === selectedFile);
+                              return file?.content || sandboxFiles[selectedFile] || '// File content will appear here';
+                            })()}
+                          </SyntaxHighlighter>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -2129,6 +2243,13 @@ Tip: I automatically detect and install npm packages from your code imports (lik
 
                 if (data.type === 'status') {
                   setGenerationProgress(prev => ({ ...prev, status: data.message }));
+                  if (data.generationId) {
+                    setCurrentGenerationId(data.generationId);
+                    telemetryReportedRef.current[data.generationId] = false;
+                    if (telemetrySuccessTimeoutRef.current) {
+                      clearTimeout(telemetrySuccessTimeoutRef.current);
+                    }
+                  }
                 } else if (data.type === 'thinking') {
                   setGenerationProgress(prev => ({
                     ...prev,
@@ -2526,7 +2647,11 @@ Tip: I automatically detect and install npm packages from your code imports (lik
 
   const handleFileClick = async (filePath: string) => {
     setSelectedFile(filePath);
-    // TODO: Add file content fetching logic here
+    if (sandboxFiles && sandboxFiles[filePath]) {
+      setViewMode('diff');
+    } else {
+      setViewMode('code');
+    }
   };
 
   const getFileIcon = (fileName: string) => {
@@ -2990,6 +3115,13 @@ Tip: I automatically detect and install npm packages from your code imports (lik
 
           if (data.type === 'status') {
             setGenerationProgress(prev => ({ ...prev, status: data.message }));
+            if (data.generationId) {
+              setCurrentGenerationId(data.generationId);
+              telemetryReportedRef.current[data.generationId] = false;
+              if (telemetrySuccessTimeoutRef.current) {
+                clearTimeout(telemetrySuccessTimeoutRef.current);
+              }
+            }
           } else if (data.type === 'thinking') {
             setGenerationProgress(prev => ({
               ...prev,
