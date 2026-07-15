@@ -4,6 +4,7 @@ import localFont from "next/font/local";
 import Script from "next/script";
 import "./globals.css";
 import { ThemeProvider } from '@/app/context/ThemeContext';
+import { ThemeProvider as NextThemesProvider } from "next-themes";
 
 const inter = Inter({ 
   subsets: ["latin"],
@@ -38,7 +39,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
       <body className={`${inter.variable} ${geistSans.variable} ${geistMono.variable} ${robotoMono.variable} font-sans`}>
         <Script id="disable-console-ninja" strategy="beforeInteractive">
           {`
@@ -48,7 +49,9 @@ export default function RootLayout({
             window._triedToInstallNetworkLoggingHandler = true;
           `}
         </Script>
-        <ThemeProvider>{children}</ThemeProvider>
+        <NextThemesProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
+          <ThemeProvider>{children}</ThemeProvider>
+        </NextThemesProvider>
       </body>
     </html>
   );
