@@ -426,12 +426,13 @@ time.sleep(1)
 env = os.environ.copy()
 env['FORCE_COLOR'] = '0'
 
-process = subprocess.Popen(
-    ['npm', 'run', 'dev'],
-    stdout=subprocess.PIPE,
-    stderr=subprocess.PIPE,
-    env=env
-)
+with open('/tmp/vite.log', 'w') as f:
+    process = subprocess.Popen(
+        ['npm', 'run', 'dev'],
+        stdout=f,
+        stderr=subprocess.STDOUT,
+        env=env
+    )
 
 print(f'✓ Vite dev server started with PID: {process.pid}')
 print('Waiting for server to be ready...')
@@ -472,12 +473,13 @@ time.sleep(2)
 env = os.environ.copy()
 env['FORCE_COLOR'] = '0'
 
-process = subprocess.Popen(
-    ['npm', 'run', 'dev'],
-    stdout=subprocess.PIPE,
-    stderr=subprocess.PIPE,
-    env=env
-)
+with open('/tmp/vite.log', 'w') as f:
+    process = subprocess.Popen(
+        ['npm', 'run', 'dev'],
+        stdout=f,
+        stderr=subprocess.STDOUT,
+        env=env
+    )
 
 print(f'✓ Vite restarted with PID: {process.pid}')
     `);
