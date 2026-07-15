@@ -152,6 +152,58 @@ function AISandboxPage() {
   const [loadingProjects, setLoadingProjects] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
 
+  const [viteStatus, setViteStatus] = useState<{
+    status: 'starting' | 'building' | 'ready' | 'error' | 'idle';
+    progress: string;
+    logs: string[];
+    errors: string[];
+  }>({
+    status: 'idle',
+    progress: 'Idle',
+    logs: [],
+    errors: []
+  });
+
+  useEffect(() => {
+    if (!sandboxData?.sandboxId) {
+      setViteStatus({
+        status: 'idle',
+        progress: 'No active sandbox',
+        logs: [],
+        errors: []
+      });
+      return;
+    }
+
+    console.log('[vite-logs-stream] Connecting to stream for sandbox:', sandboxData.sandboxId);
+    const eventSource = new EventSource('/api/vite-logs-stream');
+
+    eventSource.onmessage = (event) => {
+      try {
+        const data = JSON.parse(event.data);
+        if (data.success) {
+          setViteStatus({
+            status: data.status,
+            progress: data.progress,
+            logs: data.logs || [],
+            errors: data.errors || []
+          });
+        }
+      } catch (err) {
+        console.error('[vite-logs-stream] Error parsing message:', err);
+      }
+    };
+
+    eventSource.onerror = (err) => {
+      console.error('[vite-logs-stream] EventSource error:', err);
+    };
+
+    return () => {
+      console.log('[vite-logs-stream] Disconnecting stream...');
+      eventSource.close();
+    };
+  }, [sandboxData?.sandboxId]);
+
   // Clear old conversation data on component mount and create/restore sandbox
   useEffect(() => {
     let isMounted = true;
@@ -1853,6 +1905,67 @@ Tip: I automatically detect and install npm packages from your code imports (lik
               allow="clipboard-write"
               sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals"
             />
+
+            {/* Vite Build/Restart Overlay - shows live progress from SSE */}
+            {AnimatePresence && (viteStatus.status === 'starting' || viteStatus.status === 'building') && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                className="absolute inset-0 bg-gray-950/85 backdrop-blur-md flex items-center justify-center z-20"
+              >
+                <motion.div
+                  initial={{ scale: 0.95, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  transition={{ delay: 0.1 }}
+                  className="text-center max-w-lg w-full p-8 bg-gray-905/95 backdrop-blur-xl rounded-2xl border border-white/10 shadow-2xl relative overflow-hidden"
+                >
+                  {/* Subtle top gradient bar */}
+                  <div className="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-violet-500 via-indigo-500 to-cyan-500" />
+                  
+                  {/* Animated tech ring */}
+                  <div className="relative w-20 h-20 mx-auto mb-6">
+                    <div className="absolute inset-0 rounded-full border-4 border-violet-500/20" />
+                    <div className="absolute inset-0 rounded-full border-4 border-t-violet-400 animate-spin" style={{ animationDuration: '1.5s' }} />
+                    <div className="absolute inset-2 rounded-full border-4 border-indigo-500/10" />
+                    <div className="absolute inset-2 rounded-full border-4 border-b-cyan-400 animate-spin" style={{ animationDuration: '3s', animationDirection: 'reverse' }} />
+                  </div>
+
+                  <h3 className="text-xl font-bold text-white mb-2 tracking-tight">
+                    {viteStatus.status === 'starting' ? 'Initializing Development Server' : 'Compiling Application'}
+                  </h3>
+                  
+                  <div className="text-sm text-gray-300 font-medium px-4 py-2 bg-white/5 rounded-full inline-flex items-center gap-2 mb-6 border border-white/5">
+                    <span className="w-2 h-2 bg-cyan-400 rounded-full animate-pulse" />
+                    {viteStatus.status === 'starting' ? 'Starting Vite...' : 'Processing changes...'}
+                  </div>
+
+                  <div className="text-left bg-black/60 rounded-xl border border-white/5 p-4 font-mono text-xs text-gray-300 overflow-hidden shadow-inner">
+                    <div className="flex items-center justify-between border-b border-white/5 pb-2 mb-2">
+                      <span className="text-white/40 uppercase tracking-wider text-[10px] font-bold">Vite Output</span>
+                      <span className="text-[10px] text-violet-400 font-semibold animate-pulse">LIVE STREAM</span>
+                    </div>
+                    <div className="space-y-1.5 max-h-36 overflow-y-auto custom-scrollbar">
+                      {viteStatus.logs && viteStatus.logs.length > 0 ? (
+                        viteStatus.logs.slice(-6).map((logLine, index) => {
+                          const isError = logLine.toLowerCase().includes('error') || logLine.toLowerCase().includes('failed');
+                          return (
+                            <div 
+                              key={index} 
+                              className={`truncate font-mono ${isError ? 'text-rose-400 font-semibold' : 'text-gray-300'}`}
+                            >
+                              {logLine}
+                            </div>
+                          );
+                        })
+                      ) : (
+                        <div className="text-white/40 italic">Waiting for compiler output...</div>
+                      )}
+                    </div>
+                  </div>
+                </motion.div>
+              </motion.div>
+            )}
 
             {/* Package installation overlay - shows when installing packages or applying code */}
             {codeApplicationState.stage && codeApplicationState.stage !== 'complete' && (
